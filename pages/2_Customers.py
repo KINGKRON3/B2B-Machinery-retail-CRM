@@ -1,7 +1,17 @@
 import pandas as pd
 import streamlit as st
 
-from database import get_connection, init_db
+from database import (
+    HIGH_HOURS_THRESHOLD,
+    add_customer,
+    customer_name_exists,
+    delete_customer,
+    get_all_customers,
+    get_customer_360,
+    init_db,
+    is_valid_email,
+    update_customer,
+)
 
 st.set_page_config(page_title="Customers | B2B Machinery CRM", page_icon="🏢", layout="wide")
 # Make sure tables and demo data exist even if this page is opened first
@@ -11,77 +21,21 @@ st.header("🏢 B2B Customers & Contacts")
 
 
 # ---------------------------------------------------------------------------
-# Helper functions (all database access lives here; every connection is closed)
+# Helper functions. All database reads/writes go through the tool functions in
+# database.py (add_customer, update_customer, delete_customer, get_customer_360, ...)
+# so the same logic can later be called by an AI agent without Streamlit.
 # ---------------------------------------------------------------------------
+CUSTOMER_COLUMNS = ["id", "company_name", "contact_person", "email", "phone", "industry", "marketing_consent"]
+
+
 def load_customers() -> pd.DataFrame:
-    """Return all customers as a DataFrame."""
-    conn = get_connection()
-    try:
-        return pd.read_sql_query(
-            "SELECT id, company_name, contact_person, email, phone, industry "
-            "FROM customers ORDER BY company_name",
-            conn,
-        )
-    finally:
-        conn.close()
+    """Return all customers as a DataFrame (wraps database.get_all_customers())."""
+    return pd.DataFrame(get_all_customers(), columns=CUSTOMER_COLUMNS)
 
 
-def add_customer(company, contact, email, phone, industry) -> None:
-    """Insert a new customer row."""
-    conn = get_connection()
-    try:
-        conn.execute(
-            "INSERT INTO customers (company_name, contact_person, email, phone, industry) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (company, contact, email, phone, industry),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def update_customer(customer_id, company, contact, email, phone, industry) -> None:
-    """Update an existing customer row."""
-    conn = get_connection()
-    try:
-        conn.execute(
-            "UPDATE customers SET company_name = ?, contact_person = ?, email = ?, "
-            "phone = ?, industry = ? WHERE id = ?",
-            (company, contact, email, phone, industry, customer_id),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def load_customer_machines(customer_id) -> pd.DataFrame:
-    """Machines linked to a customer (reserved or sold to them)."""
-    conn = get_connection()
-    try:
-        return pd.read_sql_query(
-            "SELECT model_name AS Model, serial_number AS 'Serial Number', "
-            "operating_hours AS 'Operating Hours', price AS Price, status AS Status "
-            "FROM machines WHERE customer_id = ? ORDER BY model_name",
-            conn,
-            params=(customer_id,),
-        )
-    finally:
-        conn.close()
-
-
-def load_customer_deals(customer_id) -> pd.DataFrame:
-    """Deals of a customer, including the machine model (if any)."""
-    conn = get_connection()
-    try:
-        return pd.read_sql_query(
-            "SELECT d.title AS Title, m.model_name AS Machine, d.value AS Value, d.stage AS Stage "
-            "FROM deals d LEFT JOIN machines m ON m.id = d.machine_id "
-            "WHERE d.customer_id = ? ORDER BY d.id DESC",
-            conn,
-            params=(customer_id,),
-        )
-    finally:
-        conn.close()
+def consent_label(value) -> str:
+    """Human-readable GDPR marketing-consent status."""
+    return "✅ Opted in" if value else "🚫 Opted out"
 
 
 def clean(value) -> str:
@@ -101,7 +55,7 @@ if "customer_flash" in st.session_state:
 customers = load_customers()
 
 tab_list, tab_add, tab_edit, tab_history = st.tabs(
-    ["📋 Customer List", "➕ Add Customer", "✏️ Edit Customer", "🚜 Machine & Deal History"]
+    ["📋 Customer List", "➕ Add Customer", "✏️ Edit Customer", "🧭 360° Customer View"]
 )
 
 # ---------------------------------------------------------------------------
@@ -129,8 +83,10 @@ with tab_list:
         filtered = filtered[searchable.str.contains(search, regex=False)]
 
     st.caption(f"Showing {len(filtered)} of {len(customers)} customers")
+    display = filtered.copy()
+    display["marketing_consent"] = display["marketing_consent"].apply(consent_label)
     st.dataframe(
-        filtered.rename(
+        display.rename(
             columns={
                 "id": "ID",
                 "company_name": "Company",
@@ -138,6 +94,7 @@ with tab_list:
                 "email": "Email",
                 "phone": "Phone",
                 "industry": "Industry",
+                "marketing_consent": "Marketing Consent",
             }
         ),
         width="stretch",
@@ -148,19 +105,37 @@ with tab_list:
 # Tab 2: add customer
 # ---------------------------------------------------------------------------
 with tab_add:
-    with st.form("add_customer_form", clear_on_submit=True):
-        company = st.text_input("Company name *")
-        contact = st.text_input("Contact person")
-        email = st.text_input("Email")
-        phone = st.text_input("Phone")
-        industry = st.text_input("Industry", placeholder="e.g. Forestry, Mining & Quarrying")
+    # The form keeps its input when validation fails; after a successful add the
+    # counter changes the widget keys, which gives an empty form.
+    n = st.session_state.setdefault("add_form_counter", 0)
+    with st.form(f"add_customer_form_{n}"):
+        company = st.text_input("Company name *", key=f"add_company_{n}")
+        contact = st.text_input("Contact person", key=f"add_contact_{n}")
+        email = st.text_input("Email", key=f"add_email_{n}")
+        phone = st.text_input("Phone", key=f"add_phone_{n}")
+        industry = st.text_input("Industry", placeholder="e.g. Forestry, Mining & Quarrying", key=f"add_industry_{n}")
+        consent = st.checkbox(
+            "Marketing Consent (Opt-in)", value=False, key=f"add_consent_{n}",
+            help="GDPR Art. 21: tick only if the customer has actively agreed to receive marketing.",
+        )
+        allow_duplicate = st.checkbox(
+            "Save even if a customer with this company name already exists", key=f"add_dup_{n}"
+        )
         submitted = st.form_submit_button("Add customer")
 
     if submitted:
         if not clean(company):
             st.error("Company name is required.")
+        elif not is_valid_email(email):
+            st.error(f"'{clean(email)}' is not a valid email address (expected e.g. name@company.com).")
+        elif customer_name_exists(clean(company)) and not allow_duplicate:
+            st.warning(
+                f"⚠️ A customer named '{clean(company)}' already exists. Check the Customer List to avoid "
+                "duplicates, or tick the 'Save even if…' box to add it anyway."
+            )
         else:
-            add_customer(clean(company), clean(contact), clean(email), clean(phone), clean(industry))
+            add_customer(clean(company), clean(contact), clean(email), clean(phone), clean(industry), consent)
+            st.session_state["add_form_counter"] = n + 1
             st.session_state["customer_flash"] = f"Customer '{clean(company)}' was added."
             st.rerun()
 
@@ -187,21 +162,53 @@ with tab_edit:
             e_email = st.text_input("Email", value=clean(row["email"]))
             e_phone = st.text_input("Phone", value=clean(row["phone"]))
             e_industry = st.text_input("Industry", value=clean(row["industry"]))
+            e_consent = st.checkbox(
+                "Marketing Consent (Opt-in)", value=bool(row["marketing_consent"]),
+                help="GDPR Art. 21: untick as soon as the customer objects to marketing.",
+            )
             saved = st.form_submit_button("Save changes")
 
         if saved:
             if not clean(e_company):
                 st.error("Company name is required.")
+            elif not is_valid_email(e_email):
+                st.error(f"'{clean(e_email)}' is not a valid email address (expected e.g. name@company.com).")
+            elif customer_name_exists(clean(e_company), exclude_id=int(edit_id)):
+                st.warning(f"⚠️ Another customer is already named '{clean(e_company)}'. Choose a unique name.")
             else:
                 update_customer(
                     int(edit_id), clean(e_company), clean(e_contact),
-                    clean(e_email), clean(e_phone), clean(e_industry),
+                    clean(e_email), clean(e_phone), clean(e_industry), e_consent,
                 )
                 st.session_state["customer_flash"] = f"Customer '{clean(e_company)}' was updated."
                 st.rerun()
 
+        # GDPR Art. 17: right to erasure, with explicit confirmation and linked-record protection
+        with st.expander("🗑️ Delete Customer (GDPR Art. 17 – Right to Erasure)"):
+            st.warning(
+                f"This permanently deletes **{row['company_name']}** and cannot be undone. "
+                "Customers with linked machines or deals cannot be deleted, because those records "
+                "may need to be kept for accounting and warranty purposes."
+            )
+            confirm_name = st.text_input(
+                "Type the company name to confirm", key=f"delete_confirm_{edit_id}"
+            )
+            if st.button("Delete customer permanently", type="primary", key=f"delete_btn_{edit_id}"):
+                if clean(confirm_name) != clean(row["company_name"]):
+                    st.error("The company name does not match. Nothing was deleted.")
+                else:
+                    result = delete_customer(int(edit_id))
+                    if result["deleted"]:
+                        # Forget the deleted customer in the dropdowns before reloading the page
+                        st.session_state.pop("edit_customer_select", None)
+                        st.session_state.pop("history_customer_select", None)
+                        st.session_state["customer_flash"] = result["message"]
+                        st.rerun()
+                    else:
+                        st.error(result["message"])
+
 # ---------------------------------------------------------------------------
-# Tab 4: machine & deal history
+# Tab 4: 360° customer view (machines, deals, service history, value, Next Best Offer)
 # ---------------------------------------------------------------------------
 with tab_history:
     if customers.empty:
@@ -218,17 +225,56 @@ with tab_history:
         st.markdown(
             f"**{info['company_name']}** · {clean(info['contact_person']) or '—'} · "
             f"{clean(info['email']) or '—'} · {clean(info['phone']) or '—'} · "
-            f"{clean(info['industry']) or '—'}"
+            f"{clean(info['industry']) or '—'} · {consent_label(info['marketing_consent'])}"
         )
 
-        machines_df = load_customer_machines(int(hist_id))
-        deals_df = load_customer_deals(int(hist_id))
+        view = get_customer_360(int(hist_id))
+        machines_df = pd.DataFrame(
+            view["machines"],
+            columns=["id", "model_name", "serial_number", "operating_hours", "price", "status", "service_count"],
+        ).rename(columns={
+            "model_name": "Model", "serial_number": "Serial Number",
+            "operating_hours": "Operating Hours", "price": "Price", "status": "Status",
+        })[["Model", "Serial Number", "Operating Hours", "Price", "Status"]]
+        deals_df = pd.DataFrame(
+            view["deals"], columns=["id", "title", "machine", "value", "stage"]
+        ).rename(columns={
+            "title": "Title", "machine": "Machine", "value": "Value", "stage": "Stage",
+        })[["Title", "Machine", "Value", "Stage"]]
+        service_df = pd.DataFrame(
+            view["service_logs"],
+            columns=["id", "machine", "serial_number", "service_date", "service_type", "description", "cost", "status"],
+        ).rename(columns={
+            "machine": "Machine", "serial_number": "Serial Number", "service_date": "Date",
+            "service_type": "Type", "description": "Description", "cost": "Cost", "status": "Status",
+        })[["Date", "Machine", "Serial Number", "Type", "Description", "Cost", "Status"]]
 
         m1, m2, m3 = st.columns(3)
         m1.metric("Machines", len(machines_df))
         m2.metric("Deals", len(deals_df))
-        won_value = deals_df.loc[deals_df["Stage"] == "Won", "Value"].sum() if not deals_df.empty else 0
-        m3.metric("Won deal value", money(won_value))
+        m3.metric("Won deal value", money(view["won_deal_value"]))
+
+        v1, v2, v3 = st.columns(3)
+        v1.metric(
+            "Customer Total Value", money(view["total_customer_value"]),
+            help="Won deal value + completed service value (closed-loop CLV proxy)",
+        )
+        v2.metric("Completed service value", money(view["completed_service_value"]))
+        v3.metric("Service records", len(service_df))
+
+        # Next Best Offer: recommendation only, a salesperson decides (GDPR Art. 22 human oversight)
+        if view["next_best_offers"]:
+            offers = "\n".join(
+                f"- **{o['machine']}** ({o['serial_number'] or 'no serial'}): {o['reason']}"
+                for o in view["next_best_offers"]
+            )
+            st.info(f"💡 **Next Best Offer**\n\n{offers}")
+            if not info["marketing_consent"]:
+                st.caption("🚫 This customer has opted out of marketing: discuss offers only in existing "
+                           "sales/service contacts, do not send marketing campaigns.")
+        elif not machines_df.empty:
+            st.success(f"✅ No cross-sell triggers: all machines are serviced and under "
+                       f"{HIGH_HOURS_THRESHOLD:,} operating hours.")
 
         st.subheader("Machines")
         if machines_df.empty:
@@ -245,4 +291,12 @@ with tab_history:
             deals_df["Machine"] = deals_df["Machine"].fillna("—")
             st.dataframe(deals_df, width="stretch", hide_index=True)
 
-# TODO for Role 1 (Arttu): add delete-customer (with a check for linked machines/deals), customer notes, and CSV export of the filtered list.
+        st.subheader("Service History")
+        if service_df.empty:
+            st.info("No service records for this customer's machines.")
+        else:
+            service_df["Cost"] = service_df["Cost"].apply(lambda v: money(v) if pd.notna(v) else "—")
+            service_df = service_df.fillna("—")
+            st.dataframe(service_df, width="stretch", hide_index=True)
+
+# TODO for Role 1 (Arttu): add customer notes and CSV export of the filtered list.

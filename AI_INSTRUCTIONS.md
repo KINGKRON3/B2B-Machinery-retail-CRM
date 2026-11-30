@@ -11,7 +11,9 @@ You are an experienced Python and Streamlit developer helping a 6-person team bu
 ## 2. Current File Structure
 ```
 app.py                  Role 1  Landing page: live KPIs, deals-by-stage table, "Reset Demo Data" button
-database.py             Role 1  get_connection(), init_db(), load_demo_data(force=False), demo data lists
+database.py             Role 1  get_connection(), init_db(), load_demo_data(force=False), demo data lists,
+                                customer tool functions (get_all_customers, add_customer, update_customer,
+                                delete_customer, get_customer_360, customer_name_exists, is_valid_email)
 seed_data.py            Role 4  Thin wrapper: seed(force=False); `python seed_data.py` resets demo data
 pages/1_Dashboard.py    Role 4  KPIs + Plotly charts (pipeline value by stage, fleet status)
 pages/2_Customers.py    Role 1  Customer list/search, add, edit, machine & deal history
@@ -35,7 +37,8 @@ customers (
   contact_person TEXT,
   email TEXT,
   phone TEXT,
-  industry TEXT
+  industry TEXT,
+  marketing_consent INTEGER DEFAULT 1 -- GDPR Art. 21 opt-in flag: 1 = opted in, 0 = opted out (added by migration in init_db())
 )
 
 machines (
@@ -116,3 +119,35 @@ Ask the user for their role if it is not stated in their first message. **Only g
 
 ---
 **Instruction for AI:** Once the user states their role (1–6) and goal, briefly acknowledge their role and target file, then go straight to providing the solution. If the request needs a change outside the user's owned files, say so and explain who needs to make it.
+
+---
+
+## 6. Course Alignment: Closed-Loop CRM, Compliance & Agentic AI Readiness
+These principles apply to **every role**. They are additive to the rules above and never override the file-ownership rules in Section 4.
+
+### 6.1 GDPR & EU AI Act
+- **GDPR Art. 17 – Right to erasure:** customers are deleted only via `delete_customer()` in `database.py`. It refuses to delete a customer who still has linked machines or deals (which in turn hold the service logs), because those records may need to be kept for accounting or warranty reasons (Art. 17(3)(b)). The UI must ask for explicit confirmation before deletion.
+- **GDPR Art. 21 – Right to object to direct marketing:** `customers.marketing_consent` (1 = opted in, 0 = opted out). Any future email campaign, newsletter or cross-sell export **must** filter on `marketing_consent = 1`. New customers start unchecked in the UI; consent must be actively given (no pre-ticked boxes).
+- **GDPR Art. 22 – Human oversight:** automated logic (scores, Next Best Offer flags, AI suggestions) may only *recommend*. Binding decisions (deal stage `Won`/`Lost`, prices, contracts, deletions) always require a human clicking a button.
+- **EU AI Act Art. 50 – Transparency:** if an autonomous agent or chatbot is added later, any text, email or document it generates must be clearly labelled as AI-generated, and users must be told when they are interacting with an AI system.
+
+### 6.2 Data Quality
+- **Mandatory fields** are marked with `*` and validated before any `INSERT`/`UPDATE` (e.g. `company_name`, `model_name`, deal `title`).
+- **Duplicate checks:** warn before creating a customer with an existing company name (`customer_name_exists()`); machine serial numbers are `UNIQUE`.
+- **Format checks:** validate emails with `is_valid_email()` before saving.
+- **Prefer pre-structured dropdowns (`st.selectbox`) over free text** for anything used in filters or reports (stages, statuses, customers, machines). Only use the exact status values listed in Section 3.
+
+### 6.3 Closed-Loop CRM (operational → analytical → operational)
+Operational data entered in Customers, Pipeline, Machinery and Service feeds analytical insights, which feed back into sales actions:
+- **Customer Total Value (CLV proxy)** = sum of `Won` deal values + sum of `Completed` service-log costs (see `get_customer_360()`).
+- **Win rate** = Won / (Won + Lost) deals (shown on the Dashboard).
+- **Next Best Offer / cross-sell triggers:** flag customer-owned machines with **> 2,500 operating hours** (replacement or overhaul offer) or with **no service logs** (service contract offer). Defined once as `HIGH_HOURS_THRESHOLD` in `database.py`.
+
+### 6.4 Agentic AI Readiness
+- Keep database read/write logic in **clean, standalone Python functions** with **type hints and docstrings**, separate from Streamlit widgets. Functions must not call `st.*`; they take plain Python arguments and return plain Python data (`dict`, `list`, `bool`, `int`).
+- This lets a future autonomous agent call these functions directly as **tools** (the docstring becomes the tool description, the type hints become the schema).
+- The customer tool functions live in `database.py` (Role 1). Other roles may **import and call** them, but should keep their own page-specific queries in their own page files (Section 5, rule 7).
+
+### 6.5 Deployment
+- The live app is deployed on **Streamlit Community Cloud** from the `main` branch with `app.py` as the entry point. Anything merged into `main` goes live, so test locally (`python -m streamlit run app.py`) before merging.
+- `crm.db` is git-ignored and is recreated with demo data on the cloud. Schema changes must therefore be done as safe migrations in `init_db()` (`ALTER TABLE ... ADD COLUMN` guarded by `PRAGMA table_info`) so existing databases upgrade without losing data.
