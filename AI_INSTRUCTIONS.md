@@ -49,6 +49,7 @@ machines (
   price REAL,
   status TEXT DEFAULT 'In Stock',     -- 'In Stock' | 'Reserved' | 'Sold'
   customer_id INTEGER,                -- FK -> customers.id (buyer / reserving customer, NULL while unassigned)
+  warranty_expiry TEXT,               -- ISO date, e.g. '2027-06-30' (Sprint 2)
   FOREIGN KEY (customer_id) REFERENCES customers (id)
 )
 
@@ -59,6 +60,8 @@ deals (
   machine_id INTEGER,                 -- FK -> machines.id (optional)
   value REAL,
   stage TEXT DEFAULT 'Lead',          -- 'Lead' | 'Quote' | 'Negotiation' | 'Won' | 'Lost'
+  created_at TEXT,                    -- ISO date the deal was opened, e.g. '2026-10-01' (Sprint 2)
+  closed_at TEXT,                     -- ISO date the deal reached 'Won'/'Lost'; NULL for open stages (Sprint 2)
   FOREIGN KEY (customer_id) REFERENCES customers (id),
   FOREIGN KEY (machine_id) REFERENCES machines (id)
 )
@@ -71,9 +74,19 @@ service_logs (
   description TEXT,
   cost REAL,
   status TEXT DEFAULT 'Scheduled',    -- 'Scheduled' | 'Completed'
+  downtime_hours REAL,                -- hours the machine was out of operation (Sprint 2)
+  csat_score INTEGER,                 -- customer satisfaction 1-5; NULL while 'Scheduled' (Sprint 2)
   FOREIGN KEY (machine_id) REFERENCES machines (id)
 )
 ```
+
+### Sprint 2: heavy-machinery KPI columns (how each role can use them)
+These columns are already in the schema and in the demo data; old `crm.db` files are upgraded automatically by `init_db()`. Dates are ISO `YYYY-MM-DD` strings (`date.today().isoformat()`). Do **not** add your own `ALTER TABLE`; ask Role 1 for further columns.
+- **Role 2 (Pipeline):** set `created_at` to today when inserting a deal, set `closed_at` to today when a deal moves to `Won` or `Lost`, and back to `NULL` if it is reopened. Can show "days open" per deal.
+- **Role 3 (Machinery):** add a `warranty_expiry` date input to the Add/Update machine forms and highlight machines whose warranty is expired or expires within 90 days.
+- **Role 4 (Dashboard):** chart **Sales-Cycle Length** (average `julianday(closed_at) - julianday(created_at)` for Won deals), **Avg CSAT** (average `csat_score` of `Completed` services) and **Total Downtime Hours** (`SUM(downtime_hours)`, e.g. per machine) on `1_Dashboard.py`. Always skip `NULL` values.
+- **Role 5 (Service):** add `downtime_hours` and `csat_score` (1–5 selectbox) to the service form; require `csat_score` only when the status is `Completed`, and keep it `NULL` while `Scheduled`.
+- **Role 1 (Customers):** `get_customer_360()` already returns `warranty_expiry`, `downtime_hours`, `csat_score`, `avg_csat` and `total_downtime_hours`, and adds a "Warranty expiring soon" Next Best Offer.
 
 **Status values are exact, case-sensitive English strings.** Never use Finnish or any other variants.
 - Machine status: `In Stock`, `Reserved`, `Sold`
@@ -142,6 +155,8 @@ Operational data entered in Customers, Pipeline, Machinery and Service feeds ana
 - **Customer Total Value (CLV proxy)** = sum of `Won` deal values + sum of `Completed` service-log costs (see `get_customer_360()`).
 - **Win rate** = Won / (Won + Lost) deals (shown on the Dashboard).
 - **Next Best Offer / cross-sell triggers:** flag customer-owned machines with **> 2,500 operating hours** (replacement or overhaul offer) or with **no service logs** (service contract offer). Defined once as `HIGH_HOURS_THRESHOLD` in `database.py`.
+- **Warranty trigger (Sprint 2):** flag machines whose `warranty_expiry` is expired or within **90 days** (`WARRANTY_WARNING_DAYS`) to offer an extended warranty or maintenance contract.
+- **Service quality KPIs (Sprint 2):** average CSAT (1–5), total downtime hours and sales-cycle length (days from `created_at` to `closed_at`).
 
 ### 6.4 Agentic AI Readiness
 - Keep database read/write logic in **clean, standalone Python functions** with **type hints and docstrings**, separate from Streamlit widgets. Functions must not call `st.*`; they take plain Python arguments and return plain Python data (`dict`, `list`, `bool`, `int`).

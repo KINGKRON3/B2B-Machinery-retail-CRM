@@ -3,6 +3,7 @@ import streamlit as st
 
 from database import (
     HIGH_HOURS_THRESHOLD,
+    WARRANTY_WARNING_DAYS,
     add_customer,
     customer_name_exists,
     delete_customer,
@@ -231,11 +232,13 @@ with tab_history:
         view = get_customer_360(int(hist_id))
         machines_df = pd.DataFrame(
             view["machines"],
-            columns=["id", "model_name", "serial_number", "operating_hours", "price", "status", "service_count"],
+            columns=["id", "model_name", "serial_number", "operating_hours", "price", "status",
+                     "warranty_expiry", "service_count"],
         ).rename(columns={
             "model_name": "Model", "serial_number": "Serial Number",
             "operating_hours": "Operating Hours", "price": "Price", "status": "Status",
-        })[["Model", "Serial Number", "Operating Hours", "Price", "Status"]]
+            "warranty_expiry": "Warranty Expiry",
+        })[["Model", "Serial Number", "Operating Hours", "Price", "Status", "Warranty Expiry"]]
         deals_df = pd.DataFrame(
             view["deals"], columns=["id", "title", "machine", "value", "stage"]
         ).rename(columns={
@@ -243,24 +246,31 @@ with tab_history:
         })[["Title", "Machine", "Value", "Stage"]]
         service_df = pd.DataFrame(
             view["service_logs"],
-            columns=["id", "machine", "serial_number", "service_date", "service_type", "description", "cost", "status"],
+            columns=["id", "machine", "serial_number", "service_date", "service_type", "description", "cost",
+                     "status", "downtime_hours", "csat_score"],
         ).rename(columns={
             "machine": "Machine", "serial_number": "Serial Number", "service_date": "Date",
             "service_type": "Type", "description": "Description", "cost": "Cost", "status": "Status",
-        })[["Date", "Machine", "Serial Number", "Type", "Description", "Cost", "Status"]]
+            "downtime_hours": "Downtime (h)", "csat_score": "CSAT (1-5)",
+        })[["Date", "Machine", "Serial Number", "Type", "Description", "Cost", "Status",
+            "Downtime (h)", "CSAT (1-5)"]]
 
         m1, m2, m3 = st.columns(3)
         m1.metric("Machines", len(machines_df))
         m2.metric("Deals", len(deals_df))
         m3.metric("Won deal value", money(view["won_deal_value"]))
 
-        v1, v2, v3 = st.columns(3)
+        v1, v2, v3, v4 = st.columns(4)
         v1.metric(
             "Customer Total Value", money(view["total_customer_value"]),
             help="Won deal value + completed service value (closed-loop CLV proxy)",
         )
         v2.metric("Completed service value", money(view["completed_service_value"]))
         v3.metric("Service records", len(service_df))
+        v4.metric(
+            "Avg CSAT", f"{view['avg_csat']:.1f} / 5" if view["avg_csat"] is not None else "—",
+            help="Average customer satisfaction (1–5) of completed, rated services",
+        )
 
         # Next Best Offer: recommendation only, a salesperson decides (GDPR Art. 22 human oversight)
         if view["next_best_offers"]:
@@ -273,14 +283,16 @@ with tab_history:
                 st.caption("🚫 This customer has opted out of marketing: discuss offers only in existing "
                            "sales/service contacts, do not send marketing campaigns.")
         elif not machines_df.empty:
-            st.success(f"✅ No cross-sell triggers: all machines are serviced and under "
-                       f"{HIGH_HOURS_THRESHOLD:,} operating hours.")
+            st.success(f"✅ No cross-sell triggers: all machines are serviced, under "
+                       f"{HIGH_HOURS_THRESHOLD:,} operating hours and have more than "
+                       f"{WARRANTY_WARNING_DAYS} days of warranty left.")
 
         st.subheader("Machines")
         if machines_df.empty:
             st.info("No machines linked to this customer.")
         else:
             machines_df["Price"] = machines_df["Price"].apply(lambda v: money(v) if pd.notna(v) else "—")
+            machines_df["Warranty Expiry"] = machines_df["Warranty Expiry"].fillna("—")
             st.dataframe(machines_df, width="stretch", hide_index=True)
 
         st.subheader("Deals")
@@ -296,6 +308,9 @@ with tab_history:
             st.info("No service records for this customer's machines.")
         else:
             service_df["Cost"] = service_df["Cost"].apply(lambda v: money(v) if pd.notna(v) else "—")
+            # Format numeric KPI columns as text so empty values (Scheduled services) show as "—"
+            service_df["Downtime (h)"] = service_df["Downtime (h)"].apply(lambda v: f"{v:g}" if pd.notna(v) else "—")
+            service_df["CSAT (1-5)"] = service_df["CSAT (1-5)"].apply(lambda v: f"{int(v)}" if pd.notna(v) else "—")
             service_df = service_df.fillna("—")
             st.dataframe(service_df, width="stretch", hide_index=True)
 
