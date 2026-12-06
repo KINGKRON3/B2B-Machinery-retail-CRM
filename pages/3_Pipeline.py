@@ -81,6 +81,16 @@ def update_deal(deal_id, stage, value) -> None:
         conn.close()
 
 
+def delete_deal(deal_id: int) -> None:
+    """Delete one deal without changing its linked customer or machine."""
+    conn = get_connection()
+    try:
+        conn.execute("DELETE FROM deals WHERE id = ?", (deal_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 if "pipeline_flash" in st.session_state:
     st.success(st.session_state.pop("pipeline_flash"))
 
@@ -88,7 +98,9 @@ deals = load_deals()
 customers = load_options("SELECT id, company_name FROM customers ORDER BY company_name")
 machines = load_options("SELECT id, model_name || ' (' || COALESCE(serial_number, 'no serial') || ')' FROM machines ORDER BY model_name")
 
-tab_deals, tab_new, tab_update = st.tabs(["📋 Active Deals", "➕ New Deal", "🔄 Update Deal"])
+tab_deals, tab_board, tab_new, tab_update, tab_delete = st.tabs(
+    ["📋 Active Deals", "🗂️ Stage Board", "➕ New Deal", "🔄 Update Deal", "🗑️ Delete Deal"]
+)
 
 # ---------------------------------------------------------------------------
 # Deals table with stage filter
@@ -103,6 +115,32 @@ with tab_deals:
     display["Value"] = display["Value"].apply(lambda v: money(v) if pd.notna(v) else "—")
     display["Machine"] = display["Machine"].fillna("—")
     st.dataframe(display, width="stretch", hide_index=True)
+
+# ---------------------------------------------------------------------------
+# Kanban-style stage board
+# ---------------------------------------------------------------------------
+with tab_board:
+    stage_columns = st.columns(len(STAGES))
+    for stage, column in zip(STAGES, stage_columns):
+        stage_deals = deals[deals["Stage"] == stage]
+        with column:
+            st.subheader(stage)
+            st.caption(f"{len(stage_deals)} deal(s) · {money(stage_deals['Value'].sum())}")
+            if stage_deals.empty:
+                st.caption("No deals")
+            else:
+                for deal in stage_deals.itertuples():
+                    with st.container(border=True):
+                        st.text(f"#{deal.ID} · {deal.Deal}")
+                        customer = deal.Customer if pd.notna(deal.Customer) else "No customer"
+                        machine = deal.Machine if pd.notna(deal.Machine) else "No machine"
+                        st.text(f"Customer: {customer}")
+                        st.text(f"Machine: {machine}")
+                        st.text(
+                            f"Value: {money(deal.Value)}"
+                            if pd.notna(deal.Value)
+                            else "Value: —"
+                        )
 
 # ---------------------------------------------------------------------------
 # Create a deal
@@ -152,4 +190,32 @@ with tab_update:
             st.session_state["pipeline_flash"] = f"Deal #{deal_id} was updated.{note}"
             st.rerun()
 
-# TODO for Role 2 (Casper): add a delete-deal action, a kanban-style stage board, deal notes and expected close dates.
+# ---------------------------------------------------------------------------
+# Delete a deal
+# ---------------------------------------------------------------------------
+with tab_delete:
+    if deals.empty:
+        st.info("There are no deals to delete.")
+    else:
+        labels = {int(r.ID): f"#{r.ID} · {r.Deal} ({r.Stage})" for r in deals.itertuples()}
+        selected_deal_id = st.selectbox(
+            "Select deal to delete", list(labels.keys()), format_func=lambda i: labels[i]
+        )
+        selected_deal = deals[deals["ID"] == selected_deal_id].iloc[0]
+        st.warning(
+            f"Deleting deal #{selected_deal_id} is permanent. "
+            "Only the selected deal will be deleted; its linked customer and machine will not be changed."
+        )
+        confirm_title = st.text_input(
+            "Type the deal title to confirm",
+            key=f"delete_deal_confirm_{selected_deal_id}",
+        )
+        if st.button("Delete deal permanently", type="primary"):
+            if confirm_title != selected_deal["Deal"]:
+                st.error("The deal title does not match. Nothing was deleted.")
+            else:
+                delete_deal(int(selected_deal_id))
+                st.session_state["pipeline_flash"] = f"Deal #{selected_deal_id} was deleted."
+                st.rerun()
+
+# TODO for Role 2 (Casper): add deal notes and expected close dates.
