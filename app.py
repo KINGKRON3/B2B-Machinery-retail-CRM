@@ -3,11 +3,6 @@ import streamlit as st
 
 from database import get_connection, init_db, load_demo_data
 
-st.set_page_config(page_title="B2B Machinery CRM", page_icon="🚜", layout="wide")
-
-# Create tables; demo data is loaded automatically when the database is empty
-init_db()
-
 STAGES = ["Lead", "Quote", "Negotiation", "Won", "Lost"]
 
 
@@ -56,44 +51,67 @@ def load_deals_by_stage() -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # Page
 # ---------------------------------------------------------------------------
-st.title("🚜 B2B Machinery Retail – CRM")
-st.caption("Demo overview · use the sidebar to open Customers, Pipeline, Machinery and the other modules.")
+def home_page() -> None:
+    """Landing page: live KPIs, deals by stage and demo controls."""
+    st.set_page_config(page_title="B2B Machinery CRM", page_icon="🚜", layout="wide")
 
-if "demo_flash" in st.session_state:
-    st.success(st.session_state.pop("demo_flash"))
+    # Create tables; demo data is loaded automatically when the database is empty
+    init_db()
 
-kpis = load_kpis()
-k1, k2, k3, k4 = st.columns(4)
-k1.metric("Total Customers", kpis["customers"])
-k2.metric("Fleet Inventory Value", money(kpis["fleet_value"]), help="Total price of machines with status 'In Stock'")
-k3.metric("Open Pipeline Value", money(kpis["open_pipeline"]), help="Deals in Lead, Quote or Negotiation")
-k4.metric("Won Revenue", money(kpis["won_revenue"]), help="Deals in stage 'Won'")
+    st.title("🚜 B2B Machinery Retail – CRM")
+    st.caption("Demo overview · use the sidebar to open Customers, Pipeline, Machinery and the other modules.")
 
-st.subheader("Deals by Stage")
-stage_df = load_deals_by_stage()
-display_df = stage_df.copy()
-display_df["Value"] = display_df["Value"].apply(money)
-st.dataframe(display_df, width="stretch", hide_index=True)
+    if "demo_flash" in st.session_state:
+        st.success(st.session_state.pop("demo_flash"))
+
+    kpis = load_kpis()
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Total Customers", kpis["customers"])
+    k2.metric("Fleet Inventory Value", money(kpis["fleet_value"]), help="Total price of machines with status 'In Stock'")
+    k3.metric("Open Pipeline Value", money(kpis["open_pipeline"]), help="Deals in Lead, Quote or Negotiation")
+    k4.metric("Won Revenue", money(kpis["won_revenue"]), help="Deals in stage 'Won'")
+
+    st.subheader("Deals by Stage")
+    stage_df = load_deals_by_stage()
+    display_df = stage_df.copy()
+    display_df["Value"] = display_df["Value"].apply(money)
+    st.dataframe(display_df, width="stretch", hide_index=True)
+
+    # ---------------------------------------------------------------------------
+    # Reset demo data (two-step so it cannot be clicked by accident mid-demo)
+    # ---------------------------------------------------------------------------
+    st.divider()
+    st.subheader("Demo Controls")
+    if not st.session_state.get("confirm_reset"):
+        if st.button("🔄 Reset Demo Data"):
+            st.session_state["confirm_reset"] = True
+            st.rerun()
+    else:
+        st.warning("This deletes ALL customers, machines, deals and service logs and restores the original demo data.")
+        col_yes, col_no, _ = st.columns([1, 1, 4])
+        if col_yes.button("Yes, reset", type="primary"):
+            load_demo_data(force=True)
+            st.session_state["confirm_reset"] = False
+            st.session_state["demo_flash"] = "Demo data has been reset."
+            st.rerun()
+        if col_no.button("Cancel"):
+            st.session_state["confirm_reset"] = False
+            st.rerun()
+
+    # TODO for Role 1 (Arttu): add quick-link buttons to the other pages and a recent-activity feed.
 
 # ---------------------------------------------------------------------------
-# Reset demo data (two-step so it cannot be clicked by accident mid-demo)
+# Navigation (sidebar order = list order)
 # ---------------------------------------------------------------------------
-st.divider()
-st.subheader("Demo Controls")
-if not st.session_state.get("confirm_reset"):
-    if st.button("🔄 Reset Demo Data"):
-        st.session_state["confirm_reset"] = True
-        st.rerun()
-else:
-    st.warning("This deletes ALL customers, machines, deals and service logs and restores the original demo data.")
-    col_yes, col_no, _ = st.columns([1, 1, 4])
-    if col_yes.button("Yes, reset", type="primary"):
-        load_demo_data(force=True)
-        st.session_state["confirm_reset"] = False
-        st.session_state["demo_flash"] = "Demo data has been reset."
-        st.rerun()
-    if col_no.button("Cancel"):
-        st.session_state["confirm_reset"] = False
-        st.rerun()
-
-# TODO for Role 1 (Arttu): add quick-link buttons to the other pages and a recent-activity feed.
+page = st.navigation(
+    [
+        st.Page(home_page, title="Home", icon="🚜", default=True),
+        st.Page("pages/1_Dashboard.py"),
+        st.Page("pages/2_Customers.py"),
+        st.Page("pages/3_Pipeline.py"),
+        st.Page("pages/4_Machinery.py"),
+        st.Page("pages/5_Service.py"),
+        st.Page("pages/6_Documents.py"),
+    ]
+)
+page.run()
